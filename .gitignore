@@ -1,0 +1,14 @@
+ # include folders:
+# ignored folders:
+.claude
+.llms/env.md
+.llms/mem.md
+.llms/temps/*
+.roo
+
+# --------------------
+# include files:
+!.gitkeep
+
+# ignored files:
+/CLAUDE.md

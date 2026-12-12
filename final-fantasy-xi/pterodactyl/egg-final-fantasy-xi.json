@@ -1,0 +1,72 @@
+{
+  "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL - PTERODACTYL.IO",
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-13T00:00:00+00:00",
+  "name": "Final Fantasy XI",
+  "author": "iardoru@gmail.com",
+  "description": "Final Fantasy XI private server based on LandSandBoat, with MariaDB included. Players connect with the retail client through xiloader or Ashita.",
+  "features": null,
+  "docker_images": {
+    "Debian": "ghcr.io/parkervcp/yolks:debian"
+  },
+  "file_denylist": [ ],
+  "startup": "bash ./start.sh",
+  "config": {
+    "files": "{}",
+    "startup": "{\n  \"done\": \"FFXI_READY\"\n}",
+    "logs": "{}",
+    "stop": "^C"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/bash\nset -e\nexport DEBIAN_FRONTEND=noninteractive\nROOT=/mnt/server\nDEPS=$ROOT/deps\nmkdir -p $ROOT $DEPS\ncd $ROOT\n\napt-get update\napt-get -y install build-essential cmake git curl python3 python3-pip python3-venv pkg-config \\\n  libluajit-5.1-dev libzmq3-dev libmariadb-dev libssl-dev zlib1g-dev binutils-dev\n\n## Runtime libraries and MariaDB are extracted into deps/, the game image cannot apt install\nmkdir -p /tmp/debs && cd /tmp/debs\nPKGS=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances \\\n  libluajit-5.1-2 libzmq5 libmariadb3 mariadb-server-core | grep '^[a-z0-9]' | sort -u \\\n  | grep -Ev '^(libc6|libc-bin|libgcc-s1|libstdc\\+\\+6|gcc-.*|debconf|dpkg|perl.*|libperl.*|zlib1g|lsb-base|init-system-helpers|adduser|passwd|login|coreutils|bash|sed|grep|tar|gawk|mawk|base-files|debianutils|util-linux)$')\napt-get download $PKGS\napt-get download --no-install-recommends mariadb-server mariadb-client-core mariadb-common 2>/dev/null || apt-get download mariadb-server mariadb-common\nfor d in /tmp/debs/*.deb; do dpkg -x \"$d\" $DEPS; done\ncd $ROOT\n\nexport LD_LIBRARY_PATH=$DEPS/usr/lib:$DEPS/usr/lib/x86_64-linux-gnu:$DEPS/lib/x86_64-linux-gnu:$DEPS/usr/lib/aarch64-linux-gnu\n\n## Server source\nBRANCH=${GIT_BRANCH:-base}\nif [ ! -d $ROOT/server/.git ]; then\n  git clone --recursive --branch \"$BRANCH\" https://github.com/LandSandBoat/server.git $ROOT/server\nelse\n  git -C $ROOT/server pull --recurse-submodules\nfi\ncd $ROOT/server\nmkdir -p build && cd build\ncmake -DCMAKE_BUILD_TYPE=Release ..\nmake -j\"$(nproc)\"\ncd $ROOT/server\ncp -n build/xi_* . 2>/dev/null || true\ncp -n build/bin/xi_* . 2>/dev/null || true\n\n## Settings\nmkdir -p settings\ncp -n settings/default/* settings/\nsed -i \"s/\\(SQL_HOST *= *\\)\\\"[^\\\"]*\\\"/\\1\\\"127.0.0.1\\\"/;s/\\(SQL_LOGIN *= *\\)\\\"[^\\\"]*\\\"/\\1\\\"xi\\\"/;s/\\(SQL_PASSWORD *= *\\)\\\"[^\\\"]*\\\"/\\1\\\"${DB_PASSWORD}\\\"/;s/\\(SQL_DATABASE *= *\\)\\\"[^\\\"]*\\\"/\\1\\\"xidb\\\"/\" settings/network.lua\nsed -i \"s/\\(SERVER_NAME *= *\\)\\\"[^\\\"]*\\\"/\\1\\\"${SERVER_NAME}\\\"/\" settings/main.lua\n\n## Database\nexport PATH=$DEPS/usr/bin:$DEPS/usr/sbin:$PATH\nMDB=\"--basedir=$DEPS/usr --datadir=$ROOT/mysql --lc-messages-dir=$DEPS/usr/share/mysql --plugin-dir=$DEPS/usr/lib/mysql/plugin\"\nif [ ! -d $ROOT/mysql/mysql ]; then\n  $DEPS/usr/bin/mariadb-install-db $MDB --user=root --auth-root-authentication-method=normal\n  $DEPS/usr/sbin/mariadbd $MDB --user=root --bind-address=127.0.0.1 --port=3306 --socket=/tmp/mdb.sock &\n  for i in $(seq 1 60); do mariadb-admin --socket=/tmp/mdb.sock ping 2>/dev/null && break; sleep 1; done\n  mariadb --socket=/tmp/mdb.sock -uroot <<SQL\nCREATE DATABASE IF NOT EXISTS xidb;\nCREATE USER IF NOT EXISTS 'xi'@'127.0.0.1' IDENTIFIED BY '${DB_PASSWORD}';\nCREATE USER IF NOT EXISTS 'xi'@'localhost' IDENTIFIED BY '${DB_PASSWORD}';\nGRANT ALL PRIVILEGES ON xidb.* TO 'xi'@'127.0.0.1';\nGRANT ALL PRIVILEGES ON xidb.* TO 'xi'@'localhost';\nFLUSH PRIVILEGES;\nSQL\n  for f in $(ls sql/*.sql | sort); do\n    echo \"Importing $f\"\n    mariadb --socket=/tmp/mdb.sock -uroot xidb < \"$f\"\n  done\n  mariadb-admin --socket=/tmp/mdb.sock -uroot shutdown\n  wait\nfi\n\n## Start script\ncat > $ROOT/start.sh <<'RUN'\n#!/bin/bash\nROOT=/home/container\nDEPS=$ROOT/deps\nexport LD_LIBRARY_PATH=$DEPS/usr/lib:$DEPS/usr/lib/x86_64-linux-gnu:$DEPS/lib/x86_64-linux-gnu:$DEPS/usr/lib/aarch64-linux-gnu\nMDB=\"--basedir=$DEPS/usr --datadir=$ROOT/mysql --lc-messages-dir=$DEPS/usr/share/mysql --plugin-dir=$DEPS/usr/lib/mysql/plugin\"\n$DEPS/usr/sbin/mariadbd $MDB --bind-address=127.0.0.1 --port=3306 --socket=$ROOT/mdb.sock > $ROOT/mariadb.log 2>&1 &\nfor i in $(seq 1 60); do $DEPS/usr/bin/mariadb-admin --socket=$ROOT/mdb.sock ping >/dev/null 2>&1 && break; sleep 1; done\ncd $ROOT/server\nif [ -n \"${PUBLIC_IP}\" ]; then\n  $DEPS/usr/bin/mariadb --socket=$ROOT/mdb.sock -uroot xidb -e \"UPDATE zone_settings SET zoneip='${PUBLIC_IP}', zoneport=${SERVER_PORT};\"\nfi\nfor b in xi_connect xi_world xi_search; do\n  [ -x ./$b ] && ./$b --ip \"${PUBLIC_IP:-0.0.0.0}\" --log $ROOT/$b.log &\ndone\nsleep 3\necho \"FFXI_READY\"\nexec ./xi_map --ip \"${PUBLIC_IP:-0.0.0.0}\" --port \"${SERVER_PORT}\" --log $ROOT/xi_map.log\nRUN\nchmod +x $ROOT/start.sh\necho \"Installation completed\"\n",
+      "container": "ghcr.io/parkervcp/installers:debian",
+      "entrypoint": "bash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Server name",
+      "description": "Name shown to players, 15 characters or fewer.",
+      "env_variable": "SERVER_NAME",
+      "default_value": "LandSandBoat",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:15",
+      "field_type": "text"
+    },
+    {
+      "name": "Public IP",
+      "description": "Public IP of the node. It is written to zone_settings so clients can reach the map server.",
+      "env_variable": "PUBLIC_IP",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|max:45",
+      "field_type": "text"
+    },
+    {
+      "name": "Database password",
+      "description": "Password of the internal MariaDB user. Only used at install time, changing it later needs a reinstall.",
+      "env_variable": "DB_PASSWORD",
+      "default_value": "changeme",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|regex:/^[a-zA-Z0-9_]+$/|max:40",
+      "field_type": "text"
+    },
+    {
+      "name": "Git branch",
+      "description": "LandSandBoat branch to build on install.",
+      "env_variable": "GIT_BRANCH",
+      "default_value": "base",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:60",
+      "field_type": "text"
+    }
+  ]
+}
